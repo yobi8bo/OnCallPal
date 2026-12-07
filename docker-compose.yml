@@ -1,0 +1,58 @@
+services:
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    environment:
+      API_TARGET: http://backend:8000
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      - backend
+
+  backend:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+      - /app/.venv
+    command: uv run uvicorn app.main:app --host 0.0.0.0
+    environment:
+      PGHOST: postgres
+      PGDATABASE: oncallpal
+      PGUSER: oncallpal
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MCP_URL: http://k8s-mcp:8000/mcp
+    depends_on:
+      postgres:
+        condition: service_healthy
+      k8s-mcp:
+        condition: service_started
+
+  k8s-mcp:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    working_dir: /app
+    volumes:
+      - ./mcp_servers/k8s_mcp:/app
+      - /app/.venv
+    command: uv run python server.py
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: oncallpal
+      POSTGRES_USER: oncallpal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "oncallpal", "-d", "oncallpal"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
