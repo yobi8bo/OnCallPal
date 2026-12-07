@@ -1,0 +1,81 @@
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.diagnosis import SAMPLE_TOOL, build_graph
+
+SAMPLE = {"namespace": "demo", "pod": "orders-demo", "reason": "OOMKilled"}
+CONFIG = {"configurable": {"thread_id": "test-thread"}}
+
+
+class DiagnosisTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.model = Mock()
+        self.plan = self.model.bind_tools.return_value.ainvoke = AsyncMock()
+        self.plan.return_value = AIMessage(
+            content="", tool_calls=[{"name": SAMPLE_TOOL, "args": {}, "id": "tool-1"}]
+        )
+        self.graph = build_graph(InMemorySaver(), self.model)
+
+    async def run_turn(self, message):
+        return [
+            event async for event in self.graph.astream(
+                {"message": message, "run_id": "run-1"}, CONFIG, stream_mode="custom"
+            )
+        ]
+
+    @patch("app.diagnosis.read_sample_event", new_callable=AsyncMock, return_value=SAMPLE)
+    async def test_tool_report_and_follow_up(self, read_sample):
+        async def stream(messages):
+            self.assertIsInstance(messages[-1], ToolMessage)
+            self.assertIn("OOMKilled", messages[-1].content)
+            yield AIMessageChunk(content="样例事件记录了 ")
+            yield AIMessageChunk(content="OOMKilled。")
+
+        self.model.astream.side_effect = stream
+        events = await self.run_turn("orders-demo Pod 反复重启")
+        self.assertEqual([name for name, _ in events], ["tool_start", "tool_end", "token", "token"])
+
+        self.plan.return_value = AIMessage(content="依据是上一轮的 OOMKilled 事件。")
+        events = await self.run_turn("哪条证据支持这个判断？")
+        self.assertEqual([name for name, _ in events], ["token"])
+        self.assertIn("OOMKilled", self.plan.call_args.args[0][0].content)
+        read_sample.assert_awaited_once()
+        state = await self.graph.aget_state(CONFIG)
+        self.assertEqual(len(state.values["turns"]), 2)
+
+    @patch("app.diagnosis.read_sample_event", new_callable=AsyncMock)
+    async def test_no_tool_selected_for_other_pod(self, read_sample):
+        self.plan.return_value = AIMessage(content="样例没有该 Pod 的事件。")
+        events = await self.run_turn("排查 payments-demo")
+        self.assertEqual([name for name, _ in events], ["token"])
+        read_sample.assert_not_awaited()
+
+    @patch("app.diagnosis.read_sample_event", new_callable=AsyncMock, side_effect=TimeoutError)
+    async def test_tool_timeout(self, read_sample):
+        events = await self.run_turn("orders-demo Pod 反复重启")
+        self.assertEqual([name for name, _ in events], ["tool_start", "tool_end", "error", "token"])
+        self.assertEqual(events[2][1]["code"], "TOOL_UNAVAILABLE")
+        self.assertIn("证据不足", events[3][1]["content"])
+
+    async def test_model_failure(self):
+        self.plan.side_effect = TimeoutError
+        events = await self.run_turn("orders-demo Pod 反复重启")
+        self.assertEqual(events[0][1]["code"], "MODEL_UNAVAILABLE")
+        state = await self.graph.aget_state(CONFIG)
+        self.assertTrue(state.values["turns"][0]["error"])
+
+
+    async def test_model_rate_limit_and_gateway_errors(self):
+        for status, code in [(429, "MODEL_RATE_LIMITED"), (502, "MODEL_UPSTREAM_ERROR")]:
+            with self.subTest(status=status):
+                error = RuntimeError("private provider response")
+                error.status_code = status
+                self.plan.side_effect = error
+                with self.assertLogs("app.diagnosis", level="WARNING") as logs:
+                    events = await self.run_turn("orders-demo Pod 反复重启")
+                self.assertEqual(events[0][1]["code"], code)
+                self.assertIn(str(status), logs.output[0])
+                self.assertNotIn("private provider response", repr((events, logs.output)))

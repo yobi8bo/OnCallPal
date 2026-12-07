@@ -10,7 +10,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import BaseModel, StringConstraints
 
-from app.diagnosis import build_graph, read_sample_event
+from app.diagnosis import build_graph, configured_model, read_sample_event
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     async with AsyncPostgresSaver.from_conn_string("connect_timeout=3") as saver:
         await saver.setup()
-        app.state.graph = build_graph(saver)
+        app.state.graph = build_graph(saver, configured_model())
         yield
 
 

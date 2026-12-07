@@ -24,11 +24,24 @@ curl --fail-with-body http://127.0.0.1:5173/api/health
 - [V1.0 开发需求](docs/2.ops-copilot-v1-requirements.md)
 - [架构设计](docs/1.ops-copilot-v1-architecture.md)
 
+## 模型配置
+
+后端使用支持工具调用和流式输出的 OpenAI 兼容 Chat Completions API。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `OPENAI_MODEL` | 服务提供的模型名 |
+| `OPENAI_API_KEY` | 模型服务的 API 密钥 |
+| `OPENAI_BASE_URL` | 可选。兼容服务的 API 根地址，通常以 `/v1` 结尾。留空使用 OpenAI 默认地址 |
+
+直接运行后端时，将这些变量导出到启动 Uvicorn 的终端，并沿用现有的 PostgreSQL 和 MCP 连接变量。使用上述 Compose 配置时，在根目录的 `.env` 中填写。未填写模型名或密钥时，健康检查仍可使用，提交排障会提示补齐配置。
+
 ## 样例排障验收
 
 1. 在工作台提交「demo 命名空间的 orders-demo Pod 反复重启」。
 2. 确认工具步骤完成，报告引用 `OOMKilled` 并列出待验证的内存指标和日志。
 3. 刷新当前页面，确认报告恢复，再追问「哪条证据支持这个判断？」。报告应引用上一轮保存的事件。
-4. 停止样例 MCP 服务后新建会话，再提交同一告警。页面应显示工具失败和证据不足，并允许再次提交。
+4. 新建会话，提交其他 Pod 的告警。预期模型说明样例无法提供该 Pod 的证据。
+5. 停止样例 MCP 服务后新建会话，再提交同一告警。页面应显示工具失败和证据不足，并允许再次提交。
 
-样例报告由 LangGraph 根据固定事件生成。会话通过 URL 中的 `thread_id` 恢复，历史与证据保存在 PostgreSQL 检查点内。此阶段面向本机联调，聊天和会话查询接口尚未接入用户鉴权。
+LangGraph 由模型选择是否查询固定 MCP 样例事件，并使用模型生成报告。会话通过 URL 中的 `thread_id` 恢复，历史与证据保存在 PostgreSQL 检查点内。此阶段面向本机联调，聊天和会话查询接口尚未接入用户鉴权。

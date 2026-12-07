@@ -26,6 +26,9 @@ services:
       PGUSER: oncallpal
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       MCP_URL: http://k8s-mcp:8000/mcp
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     depends_on:
       postgres:
         condition: service_healthy
