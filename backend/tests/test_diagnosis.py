@@ -1,10 +1,11 @@
+import os
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.diagnosis import SAMPLE_TOOL, build_graph
+from app.diagnosis import POD_EVENTS_TOOL, SAMPLE_TOOL, build_graph
 
 SAMPLE = {"namespace": "demo", "pod": "orders-demo", "reason": "OOMKilled"}
 CONFIG = {"configurable": {"thread_id": "test-thread"}}
@@ -12,6 +13,7 @@ CONFIG = {"configurable": {"thread_id": "test-thread"}}
 
 class DiagnosisTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.dict(os.environ, {"K8S_NAMESPACE": ""}))
         self.model = Mock()
         self.plan = self.model.bind_tools.return_value.ainvoke = AsyncMock()
         self.plan.return_value = AIMessage(
@@ -79,3 +81,35 @@ class DiagnosisTest(IsolatedAsyncioTestCase):
                 self.assertEqual(events[0][1]["code"], code)
                 self.assertIn(str(status), logs.output[0])
                 self.assertNotIn("private provider response", repr((events, logs.output)))
+
+
+    @patch("app.diagnosis.call_mcp", new_callable=AsyncMock)
+    async def test_cluster_tool_forwards_target_and_distinguishes_results(self, call_mcp):
+        self.enterContext(patch.dict(os.environ, {"K8S_NAMESPACE": "demo"}))
+        target = {"namespace": "demo", "pod": "orders-demo"}
+        self.plan.return_value = AIMessage(
+            content="", tool_calls=[{"name": POD_EVENTS_TOOL, "args": target, "id": "tool-1"}]
+        )
+
+        async def stream(messages):
+            self.assertIn('"events": []', messages[-1].content)
+            yield AIMessageChunk(content="未查到事件。")
+
+        self.model.astream.side_effect = stream
+        call_mcp.return_value = {**target, "status": "ok", "events": []}
+        events = await self.run_turn("排查 demo/orders-demo")
+        call_mcp.assert_awaited_once_with(POD_EVENTS_TOOL, target)
+        self.assertEqual(events[0][1]["args"], target)
+        self.assertEqual(events[1][1]["summary"], "返回 0 条事件")
+        self.assertEqual(events[2][1]["content"], "未查到事件。")
+
+        for status, code in [
+            ("forbidden", "K8S_FORBIDDEN"),
+            ("not_found", "K8S_POD_NOT_FOUND"),
+            ("timeout", "K8S_TIMEOUT"),
+        ]:
+            with self.subTest(status=status):
+                call_mcp.return_value = {**target, "status": status}
+                events = await self.run_turn("重新查询 demo/orders-demo")
+                self.assertEqual(events[1][1]["status"], "error")
+                self.assertEqual(events[2][1]["code"], code)

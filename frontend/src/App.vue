@@ -116,7 +116,6 @@ function newSession() {
 <template>
   <main>
     <h1>OnCallPal 运维排障工作台</h1>
-    <p>当前使用固定的 orders-demo Pod 事件样例。</p>
     <button type="button" :disabled="busy || loading" @click="newSession">新建会话</button>
     <p v-if="loading" role="status">正在恢复会话…</p>
     <p v-if="notice" role="alert">{{ notice }}</p>

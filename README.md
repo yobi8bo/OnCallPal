@@ -45,3 +45,22 @@ curl --fail-with-body http://127.0.0.1:5173/api/health
 5. 停止样例 MCP 服务后新建会话，再提交同一告警。页面应显示工具失败和证据不足，并允许再次提交。
 
 LangGraph 由模型选择是否查询固定 MCP 样例事件，并使用模型生成报告。会话通过 URL 中的 `thread_id` 恢复，历史与证据保存在 PostgreSQL 检查点内。此阶段面向本机联调，聊天和会话查询接口尚未接入用户鉴权。
+
+## 测试集群的 Pod 事件
+
+默认工作台使用固定样例。真实事件联调时，选择一个已有事件的测试 Pod。以下示例使用 `oncallpal-test` 命名空间，请按实际环境调整。
+
+1. 在目标测试集群中准备对应命名空间和专用只读身份。可参考 [RBAC 示例](mcp_servers/k8s_mcp/rbac-example.yml)，该身份只有该命名空间的 Pod 读取和 Event 列表权限。由集群管理员为它提供独立的 kubeconfig。
+2. 在仓库根目录的一个终端启动 MCP，确保 kubeconfig 的当前上下文指向目标测试集群并使用该只读身份。
+
+   ```bash
+   export K8S_NAMESPACE=oncallpal-test
+   export K8S_KUBECONFIG=/path/to/test-reader.kubeconfig
+   cd mcp_servers/k8s_mcp
+   uv run fastmcp run server.py:mcp --transport http --host 127.0.0.1 --port 8001
+   ```
+
+3. 在后端启动终端设置 `K8S_NAMESPACE=oncallpal-test` 和 `MCP_URL=http://127.0.0.1:8001/mcp`，沿用已有 PostgreSQL 和模型环境变量，重启后端。退出集群模式时，从后端环境移除 `K8S_NAMESPACE` 并重启。
+4. 在工作台新建会话，提交包含准确命名空间与 Pod 名的告警。确认工具卡片展示实际入参和事件条数，报告引用预期事件。再验证不存在的 Pod、无事件的 Pod，以及未授权命名空间的查询结果。
+
+查询限定当前 Pod UID，最多返回一页 20 条事件。结果带截断标记，消息最多 500 字符。事件摘要会作为证据发送给配置的模型服务。本阶段使用经过授权的测试集群数据。切换目标集群后，从新会话开始验收。
