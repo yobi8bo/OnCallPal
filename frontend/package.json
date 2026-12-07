@@ -7,9 +7,12 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@lucide/vue": "^1.88.0",
     "@microsoft/fetch-event-source": "^2.0.1",
     "markdown-it": "^14.1.0",
-    "vue": "^3.5.0"
+    "naive-ui": "^2.45.3",
+    "vue": "^3.5.0",
+    "vue-router": "^4.6.5"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.1.2",

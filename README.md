@@ -4,14 +4,15 @@
 
 ## 本地开发
 
-安装 Docker 和 Docker Compose。在仓库根目录执行以下命令可以启动开发环境。
+安装 Docker 和 Docker Compose。在仓库根目录复制环境配置，填写登录账号与密码后即可启动开发环境。
 
 ```bash
 cp .env.example .env
+# 在 .env 中填写 ONCALLPAL_PASSWORD，再启动
 docker compose up
 ```
 
-首次启动时，容器会拉取镜像并安装依赖。浏览器打开 http://127.0.0.1:5173 查看连接状态。以下命令可检查前端代理、后端、数据库和样例工具的连通性。
+首次启动时，容器会拉取镜像并安装依赖。浏览器打开 http://127.0.0.1:5173 登录工作台。以下命令可检查前端代理、后端、数据库和样例工具的连通性。
 
 ```bash
 curl --fail-with-body http://127.0.0.1:5173/api/health
@@ -21,8 +22,16 @@ curl --fail-with-body http://127.0.0.1:5173/api/health
 
 默认仅在本机发布前端端口。可在 `.env` 中调整 `FRONTEND_PORT`。样例 MCP 工具返回固定数据，数据库密码示例用于本地开发。
 
+前端使用 Vue Router 的 History 模式。单独部署 `frontend/dist` 时，将前端路由回退到 `index.html`，并将 `/api/` 继续代理到后端。
+
 - [V1.0 开发需求](docs/2.ops-copilot-v1-requirements.md)
 - [架构设计](docs/1.ops-copilot-v1-architecture.md)
+
+## 工作台登录
+
+首次启动时，在仓库根目录的 `.env` 配置 `ONCALLPAL_USERNAME` 和 `ONCALLPAL_PASSWORD`。空用户库会用这两个值创建首个管理员；后续登录读取 PostgreSQL 中的账号和密码哈希。修改环境变量不会重置已创建的账号。本地直接运行后端时，可在启动终端导出这两个变量，或使用 `uv run --env-file ../.env uvicorn app.main:app` 加载配置。
+
+管理员可在用户管理页创建账号、分配管理员或值班员角色，并启停其他账号。值班员只能使用排障工作台。两种角色都只能查看和继续自己的排障会话。首次升级时，已有会话归入初始化管理员。登录会话保存在 PostgreSQL，有效期 8 小时；停用账号或主动退出会立即撤销对应登录会话。
 
 ## 模型配置
 
@@ -44,7 +53,7 @@ curl --fail-with-body http://127.0.0.1:5173/api/health
 4. 新建会话，提交其他 Pod 的告警。预期模型说明样例无法提供该 Pod 的证据。
 5. 停止样例 MCP 服务后新建会话，再提交同一告警。页面应显示工具失败和证据不足，并允许再次提交。
 
-LangGraph 由模型选择是否查询固定 MCP 样例事件，并使用模型生成报告。会话通过 URL 中的 `thread_id` 恢复，历史与证据保存在 PostgreSQL 检查点内。此阶段面向本机联调，聊天和会话查询接口尚未接入用户鉴权。
+LangGraph 由模型选择是否查询固定 MCP 样例事件，并使用模型生成报告。会话通过 URL 中的 `thread_id` 恢复，历史与证据保存在 PostgreSQL 检查点内。聊天和会话查询接口要求登录。
 
 ## 测试集群的 Pod 事件
 
