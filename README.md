@@ -22,7 +22,9 @@ curl --fail-with-body http://127.0.0.1:5173/api/health
 
 预期返回 HTTP 200，响应中的 `status` 和 `postgres` 均为 `ok`，`mcp_sample.reason` 为 `OOMKilled`。数据库或样例工具检查失败时，接口返回 HTTP 503。
 
-默认仅在本机发布前端端口。可在 `.env` 中调整 `FRONTEND_PORT`。样例 MCP 工具返回固定数据，数据库密码示例用于本地开发。
+前端端口仅绑定本机，可在 `.env` 中调整 `FRONTEND_PORT`。PostgreSQL 通过 Compose 内部网络访问，后端和 Adminer 均连接 `postgres:5432`。样例 MCP 工具返回固定数据，数据库密码示例用于本地开发。
+
+Adminer 默认在本机的 `http://127.0.0.1:8080` 提供数据库管理页面，可在 `.env` 中调整 `ADMINER_PORT`。登录时选择 PostgreSQL，服务器填 `postgres`，数据库和用户名均填 `oncallpal`，密码使用 `.env` 中的 `POSTGRES_PASSWORD`。
 
 前端使用 Vue Router 的 History 模式。单独部署 `frontend/dist` 时，将前端路由回退到 `index.html`，并将 `/api/` 继续代理到后端。
 

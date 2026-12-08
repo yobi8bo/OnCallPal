@@ -56,6 +56,53 @@ async def setup_auth():
                 thread_id TEXT PRIMARY KEY,
                 user_id BIGINT NOT NULL REFERENCES oncallpal_users(id)
             );
+            COMMENT ON TABLE oncallpal_users IS '工作台账号，保存用户名、密码哈希、角色和启用状态';
+            COMMENT ON TABLE oncallpal_login_sessions IS '登录会话，保存令牌哈希、所属账号和过期时间';
+            COMMENT ON TABLE oncallpal_diagnosis_owners IS '排障会话归属，用于限制会话历史的访问范围';
+            COMMENT ON TABLE checkpoints IS 'LangGraph 排障状态检查点，用于恢复对话、报告和取证上下文';
+            COMMENT ON TABLE checkpoint_blobs IS 'LangGraph 检查点中单独存放的序列化状态值';
+            COMMENT ON TABLE checkpoint_writes IS 'LangGraph 任务的中间写入，用于从检查点恢复执行';
+            COMMENT ON TABLE checkpoint_migrations IS 'LangGraph 检查点存储已应用的数据库迁移版本';
+
+            COMMENT ON COLUMN oncallpal_users.id IS '账号主键，由数据库生成';
+            COMMENT ON COLUMN oncallpal_users.username IS '唯一的登录用户名';
+            COMMENT ON COLUMN oncallpal_users.password_hash IS '用于验证密码的盐值和 scrypt 哈希';
+            COMMENT ON COLUMN oncallpal_users.role IS '账号角色，admin 为管理员，operator 为值班员';
+            COMMENT ON COLUMN oncallpal_users.enabled IS '账号是否启用，停用后无法登录或沿用已有登录会话';
+
+            COMMENT ON COLUMN oncallpal_login_sessions.token_hash IS '登录令牌的 SHA-256 哈希，作为会话主键';
+            COMMENT ON COLUMN oncallpal_login_sessions.user_id IS '登录会话所属的账号 ID';
+            COMMENT ON COLUMN oncallpal_login_sessions.expires_at IS '登录会话失效时间';
+
+            COMMENT ON COLUMN oncallpal_diagnosis_owners.thread_id IS '排障会话 ID，对应 LangGraph 的线程标识';
+            COMMENT ON COLUMN oncallpal_diagnosis_owners.user_id IS '拥有该排障会话的账号 ID';
+
+            COMMENT ON COLUMN checkpoints.thread_id IS '检查点所属的排障会话 ID';
+            COMMENT ON COLUMN checkpoints.checkpoint_ns IS '图的检查点命名空间，空字符串表示根图';
+            COMMENT ON COLUMN checkpoints.checkpoint_id IS '当前状态快照的检查点 ID';
+            COMMENT ON COLUMN checkpoints.parent_checkpoint_id IS '前序检查点 ID，无前序检查点时为空';
+            COMMENT ON COLUMN checkpoints.type IS '检查点表的保留类型字段，当前写入流程不使用';
+            COMMENT ON COLUMN checkpoints.checkpoint IS 'JSON 格式的状态快照，包含通道版本和直接存放的状态值';
+            COMMENT ON COLUMN checkpoints.metadata IS 'JSON 格式的执行元数据，例如检查点来源和执行步数';
+
+            COMMENT ON COLUMN checkpoint_blobs.thread_id IS '状态值所属的排障会话 ID';
+            COMMENT ON COLUMN checkpoint_blobs.checkpoint_ns IS '状态值所属的检查点命名空间';
+            COMMENT ON COLUMN checkpoint_blobs.channel IS '该状态值所属的 LangGraph 通道名称';
+            COMMENT ON COLUMN checkpoint_blobs.version IS '通道值的版本，供检查点引用对应快照';
+            COMMENT ON COLUMN checkpoint_blobs.type IS '序列化类型标记，供读取时解码';
+            COMMENT ON COLUMN checkpoint_blobs.blob IS '序列化的通道值，空通道可不保存内容';
+
+            COMMENT ON COLUMN checkpoint_writes.thread_id IS '写入所属的排障会话 ID';
+            COMMENT ON COLUMN checkpoint_writes.checkpoint_ns IS '写入所属的检查点命名空间';
+            COMMENT ON COLUMN checkpoint_writes.checkpoint_id IS '该次中间写入关联的检查点 ID';
+            COMMENT ON COLUMN checkpoint_writes.task_id IS '产生该条写入的 LangGraph 任务 ID';
+            COMMENT ON COLUMN checkpoint_writes.idx IS '任务内的写入索引，也可用于区分特殊写入';
+            COMMENT ON COLUMN checkpoint_writes.channel IS '该条写入的目标通道名称';
+            COMMENT ON COLUMN checkpoint_writes.type IS '写入值的序列化类型标记';
+            COMMENT ON COLUMN checkpoint_writes.blob IS '序列化的写入值，用于恢复任务状态';
+            COMMENT ON COLUMN checkpoint_writes.task_path IS '任务在图中的路径，用于恢复时排序任务发送记录';
+
+            COMMENT ON COLUMN checkpoint_migrations.v IS '已应用的 LangGraph 检查点数据库迁移版本号';
         """)
         cursor = await db.execute("SELECT id FROM oncallpal_users LIMIT 1")
         if await cursor.fetchone():
