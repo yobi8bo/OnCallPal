@@ -34,8 +34,15 @@ class AuthTest(TestCase):
             session_api = "/api/v1/sessions"
             chat_api = "/api/v1/chat/stream"
             accounts = "/api/v1/admin/users"
+            password_api = "/api/v1/auth/password"
+            password_change = {
+                "current_password": "operator-password",
+                "new_password": "operator-new-password",
+                "confirm_password": "operator-new-password",
+            }
             self.assertEqual(operator.get(accounts).status_code, 401)
             self.assertEqual(operator.get(session_api).status_code, 401)
+            self.assertEqual(operator.post(password_api, json=password_change).status_code, 401)
             self.assertEqual(operator.post(chat_api, json={"message": "test"}).status_code, 401)
             self.assertEqual(self.login(admin, "administrator", "wrong").status_code, 401)
             result = self.login(admin, "administrator", "bootstrap-password")
@@ -84,11 +91,27 @@ class AuthTest(TestCase):
             self.assertEqual(len(admin.get(session_api).json()["items"]), 2)
             self.assertEqual([item["title"] for item in operator.get(session_api).json()["items"]], ["operator alert"])
 
+            result = operator.post(password_api, json={**password_change, "current_password": "wrong"})
+            self.assertEqual((result.status_code, result.json()["detail"]), (400, "原密码错误。"))
+            result = operator.post(password_api, json={**password_change, "confirm_password": "different"})
+            self.assertEqual((result.status_code, result.json()["detail"]), (400, "两次输入的新密码不一致。"))
+            result = operator.post(password_api, json={**password_change, "new_password": "shortpw"})
+            self.assertEqual(result.status_code, 422)
+            self.assertNotIn("shortpw", result.text)
+            other_token = operator.cookies.get(COOKIE)
+            operator.cookies.clear()
+            self.assertEqual(self.login(operator, "operator", "operator-password").status_code, 200)
+            self.assertEqual(operator.post(password_api, json=password_change).status_code, 204)
+            self.assertEqual(operator.get("/api/v1/auth/me").status_code, 200)
+            self.assertEqual(operator.get("/api/v1/auth/me", headers={"Cookie": f"{COOKIE}={other_token}"}).status_code, 401)
+            self.assertEqual(self.login(operator, "operator", "operator-password").status_code, 401)
+            self.assertEqual(self.login(operator, "operator", "operator-new-password").status_code, 200)
+
             self.assertEqual(admin.patch(f"{accounts}/{user_id}", json={"role": "admin", "enabled": True}).status_code, 200)
             self.assertEqual(operator.get(accounts).status_code, 200)
             self.assertEqual(admin.patch(f"{accounts}/{user_id}", json={"role": "operator", "enabled": False}).status_code, 200)
             self.assertEqual(operator.get("/api/v1/auth/me").status_code, 401)
-            self.assertEqual(self.login(operator, "operator", "operator-password").status_code, 401)
+            self.assertEqual(self.login(operator, "operator", "operator-new-password").status_code, 401)
 
             token = admin.cookies.get(COOKIE)
             self.assertEqual(admin.post("/api/v1/auth/logout").status_code, 204)

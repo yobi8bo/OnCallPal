@@ -7,7 +7,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/api/v1/auth")
@@ -30,6 +30,11 @@ def password_digest(password: str, salt: bytes) -> bytes:
 async def hash_password(password: str) -> bytes:
     salt = secrets.token_bytes(16)
     return salt + await run_in_threadpool(password_digest, password, salt)
+
+
+async def password_matches(password: str, stored: bytes) -> bool:
+    candidate = await run_in_threadpool(password_digest, password, stored[:16])
+    return secrets.compare_digest(candidate, stored[16:])
 
 
 def token_digest(token: str) -> bytes:
@@ -141,6 +146,12 @@ class UpdateUser(BaseModel):
     enabled: bool
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=512)
+    new_password: str = Field(min_length=8, max_length=512)
+    confirm_password: str = Field(min_length=8, max_length=512)
+
+
 async def current_user(request: Request) -> dict:
     token = request.cookies.get(COOKIE)
     if token:
@@ -171,12 +182,12 @@ async def login(payload: LoginInput, request: Request, response: Response):
         )
         user = await cursor.fetchone()
         stored = bytes(user.pop("password_hash")) if user else bytes(80)
-        candidate = await run_in_threadpool(password_digest, payload.password, stored[:16])
-        matches = secrets.compare_digest(candidate, stored[16:])
+        matches = await password_matches(payload.password, stored)
         if not user or not user["enabled"] or not matches:
             raise HTTPException(401, "账号或密码错误，或账号已停用")
         cursor = await db.execute(
-            "SELECT id FROM oncallpal_users WHERE id = %s AND enabled FOR SHARE", (user["id"],)
+            "SELECT id FROM oncallpal_users WHERE id = %s AND enabled AND password_hash = %s FOR SHARE",
+            (user["id"], stored),
         )
         if not await cursor.fetchone():
             raise HTTPException(401, "账号或密码错误，或账号已停用")
@@ -200,6 +211,43 @@ async def login(payload: LoginInput, request: Request, response: Response):
 @router.get("/me")
 async def me(user: dict = Depends(current_user)):
     return user
+
+
+@router.post("/password", status_code=204)
+async def change_password(request: Request, user: dict = Depends(current_user)):
+    try:
+        payload = PasswordChange.model_validate_json(await request.body())
+    except ValidationError:
+        raise HTTPException(422, "请填写原密码和两次新密码，新密码须为 8 到 512 个字符。") from None
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(400, "两次输入的新密码不一致。")
+
+    token_hash = token_digest(request.cookies[COOKIE])
+    async with await connect() as db:
+        cursor = await db.execute(
+            "SELECT password_hash FROM oncallpal_users WHERE id = %s AND enabled", (user["id"],)
+        )
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(401, "请先登录")
+        stored = bytes(row["password_hash"])
+        if not await password_matches(payload.current_password, stored):
+            raise HTTPException(400, "原密码错误。")
+        cursor = await db.execute("""
+            UPDATE oncallpal_users SET password_hash = %s
+            WHERE id = %s AND enabled AND password_hash = %s
+                AND EXISTS (
+                    SELECT 1 FROM oncallpal_login_sessions
+                    WHERE token_hash = %s AND user_id = %s AND expires_at > now()
+                )
+            RETURNING id
+        """, (await hash_password(payload.new_password), user["id"], stored, token_hash, user["id"]))
+        if not await cursor.fetchone():
+            raise HTTPException(409, "密码或登录状态已变更，请刷新后重试。")
+        await db.execute(
+            "DELETE FROM oncallpal_login_sessions WHERE user_id = %s AND token_hash <> %s",
+            (user["id"], token_hash),
+        )
 
 
 @router.post("/logout", status_code=204)
