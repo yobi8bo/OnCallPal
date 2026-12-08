@@ -194,7 +194,7 @@ defineExpose({ refresh })
           <div v-if="loading" class="loading-state" role="status"><NSpin size="small" />正在恢复会话…</div>
           <NEmpty v-else-if="!turns.length" description="提交第一条告警" class="diagnosis-empty">
             <template #icon><Terminal :size="31" /></template>
-            <template #extra><p>例如：demo 命名空间的 orders-demo Pod 反复重启</p></template>
+            <template #extra><p>例如：Linux 主机上的 Nginx 服务启动失败，请帮我分析报错。</p></template>
           </NEmpty>
           <article v-for="(turn, index) in turns" :key="index" class="diagnosis-turn">
             <h2 class="diagnosis-message">{{ turn.message }}</h2>

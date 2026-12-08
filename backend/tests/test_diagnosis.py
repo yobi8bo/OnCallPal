@@ -55,6 +55,18 @@ class DiagnosisTest(IsolatedAsyncioTestCase):
         self.assertEqual([name for name, _ in events], ["token"])
         read_sample.assert_not_awaited()
 
+    @patch("app.diagnosis.call_mcp", new_callable=AsyncMock)
+    async def test_linux_diagnosis_prompt_in_sample_and_cluster_modes(self, call_mcp):
+        for namespace in ("", "demo"):
+            with self.subTest(namespace=namespace), patch.dict(os.environ, {"K8S_NAMESPACE": namespace}):
+                self.plan.return_value = AIMessage(content="请提供服务名称和启动报错。")
+                events = await self.run_turn("Linux 服务启动失败")
+                messages = self.plan.call_args.args[0]
+                self.assertIn("Linux 服务启动失败时，先确认服务名和启动报错", messages[0].content)
+                self.assertIn("只有用户明确在排查 Kubernetes Pod", messages[0].content)
+                self.assertEqual(events, [("token", {"content": "请提供服务名称和启动报错。"})])
+        call_mcp.assert_not_awaited()
+
     @patch("app.diagnosis.read_sample_event", new_callable=AsyncMock, side_effect=TimeoutError)
     async def test_tool_timeout(self, read_sample):
         events = await self.run_turn("orders-demo Pod 反复重启")

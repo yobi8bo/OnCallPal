@@ -1,6 +1,8 @@
 # OnCallPal
 
-面向值班运维人员的只读排障助手。当前骨架包含 Vue 工作台、FastAPI 后端、PostgreSQL 和独立的 FastMCP 样例服务。
+OnCallPal 是面向运维团队的通用智能排障平台。平台以告警、故障描述和报错日志为入口，按故障上下文选择只读工具，收集证据并生成可追溯的诊断报告。目标场景覆盖主机、应用服务、数据库、中间件、网络和容器环境。
+
+当前已提供统一工作台、登录与权限管理、流式诊断和会话恢复。自动取证已接入 Kubernetes Pod 事件及其离线样例。
 
 ## 本地开发
 
@@ -24,8 +26,8 @@ curl --fail-with-body http://127.0.0.1:5173/api/health
 
 前端使用 Vue Router 的 History 模式。单独部署 `frontend/dist` 时，将前端路由回退到 `index.html`，并将 `/api/` 继续代理到后端。
 
-- [V1.0 开发需求](docs/2.ops-copilot-v1-requirements.md)
-- [架构设计](docs/1.ops-copilot-v1-architecture.md)
+- [V1.0 开发需求与首批数据源](docs/2.ops-copilot-v1-requirements.md)
+- [V1.0 架构设计](docs/1.ops-copilot-v1-architecture.md)
 
 ## 工作台登录
 
