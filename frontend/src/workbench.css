@@ -97,13 +97,47 @@ h1, h2, p { margin: 0; }
 .loading-state { display: flex; gap: 10px; align-items: center; justify-content: center; color: var(--muted); }
 .diagnosis-form { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
 .diagnosis-submit { display: flex; justify-content: flex-end; }
+.diagnosis-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.history-list { display: grid; gap: 4px; max-height: min(55vh, 420px); overflow: auto; list-style: none; margin: 0; padding: 2px; }
+.history-list li { min-width: 0; }
+.history-list .n-button__content { display: flex; width: 100%; min-width: 0; justify-content: space-between; gap: 8px; }
+.history-title { overflow: hidden; text-overflow: ellipsis; }
+.history-list time { flex-shrink: 0; font-size: 12px; }
+.history-pagination { margin-top: 12px; }
 .diagnosis-turn { display: grid; gap: 10px; min-width: 0; }
 .diagnosis-message { max-width: 90%; justify-self: end; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 9px 9px 3px 9px; padding: 9px 13px; font-size: 14px; background: var(--brand-soft); }
-.markdown-report { overflow-x: auto; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; }
-.markdown-report :first-child { margin-top: 0; }
-.markdown-report :last-child { margin-bottom: 0; }
-.markdown-report p + p { margin-top: 10px; }
-.markdown-report img { max-width: 100%; }
+.markdown-report {
+  min-width: 0; overflow-wrap: anywhere; padding: 14px 16px; border: 1px solid var(--line);
+  border-radius: 7px; font-size: 14px; line-height: 1.7;
+}
+.markdown-report :is(p, ul, ol, pre, blockquote, hr, .markdown-table) { margin: 0 0 12px; }
+.markdown-report :is(h1, h2, h3, h4, h5, h6) { margin: 18px 0 6px; line-height: 1.4; }
+.markdown-report h1 { font-size: 1.35em; }
+.markdown-report h2 { font-size: 1.2em; }
+.markdown-report :is(h3, h4, h5, h6) { font-size: 1.05em; }
+.markdown-report :is(ol, ul) { padding-inline-start: 1.55em; }
+.markdown-report li + li { margin-top: 4px; }
+.markdown-report li > :is(ol, ul) { margin: 4px 0 0; }
+.markdown-report li > p:last-child, .markdown-report blockquote > :last-child { margin-bottom: 0; }
+.markdown-report blockquote {
+  padding: 8px 12px; border-inline-start: 3px solid var(--brand); background: var(--canvas);
+}
+.markdown-report hr { border: 0; border-top: 1px solid var(--line); }
+.markdown-report code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9em; }
+.markdown-report :not(pre) > code { padding: 2px 4px; border-radius: 4px; background: var(--canvas); }
+.markdown-report pre {
+  overflow-x: auto; overflow-wrap: normal; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--canvas); white-space: pre;
+}
+.markdown-report .markdown-table { overflow-x: auto; }
+.markdown-report table { width: 100%; border-collapse: collapse; }
+.markdown-report :is(th, td) { min-width: 6em; padding: 6px 10px; border: 1px solid var(--line); text-align: start; }
+.markdown-report th { background: var(--canvas); }
+.markdown-report tbody tr:nth-child(even) { background: var(--canvas); }
+.markdown-report a { color: var(--brand); }
+.markdown-report img { max-width: 100%; height: auto; }
+.markdown-report > :first-child { margin-top: 0; }
+.markdown-report > :last-child { margin-bottom: 0; }
 .evidence-card pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .tool-label { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
 .filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }

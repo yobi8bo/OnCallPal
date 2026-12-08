@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { fetchEventSource } from '@microsoft/fetch-event-source'
-import { Activity, ClipboardList, Plus, Send, Terminal } from '@lucide/vue'
-import MarkdownIt from 'markdown-it'
-import { NAlert, NButton, NCard, NCollapse, NCollapseItem, NEmpty, NInput, NSpin, NTag } from 'naive-ui'
+import { Activity, ClipboardList, History, Plus, Send, Terminal } from '@lucide/vue'
+import { NAlert, NButton, NCard, NCollapse, NCollapseItem, NEmpty, NInput, NModal, NSpin, NTag } from 'naive-ui'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { diagnosisPath, notify } from '../navigation'
+import { renderReportMarkdown } from '../reportMarkdown'
 import { expireLogin } from '../router'
 
 defineOptions({ name: 'DiagnosisView' })
@@ -25,9 +25,14 @@ interface Turn {
   error: string | null
 }
 
+interface SessionSummary {
+  thread_id: string
+  title: string
+  updated_at: string
+}
+
 const route = useRoute()
 const router = useRouter()
-const markdown = new MarkdownIt({ html: false })
 const threadId = ref<string | null>(null)
 const turns = ref<Turn[]>([])
 const message = ref('')
@@ -35,8 +40,62 @@ const busy = ref(false)
 const loading = ref(false)
 const notice = ref('')
 const toolSteps = computed(() => turns.value.flatMap(turn => turn.tool_steps))
+const historyOpen = ref(false)
+const historyLoading = ref(false)
+const historyError = ref(false)
+const historyItems = ref<SessionSummary[]>([])
+const historyOffset = ref(0)
+const historyHasMore = ref(false)
+const historyPageSize = 20
+const historyDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+let historyRequest: AbortController | undefined
 let restoring: AbortController | undefined
 let streaming: AbortController | undefined
+
+async function loadHistory(offset: number) {
+  historyRequest?.abort()
+  const controller = new AbortController()
+  historyRequest = controller
+  historyLoading.value = true
+  historyError.value = false
+  try {
+    const response = await fetch(`/api/v1/sessions?offset=${offset}&limit=${historyPageSize}`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    })
+    if (controller.signal.aborted) return
+    if (response.status === 401) {
+      expireLogin()
+      return
+    }
+    if (!response.ok) throw new Error('Session history unavailable')
+    const data = await response.json()
+    if (controller.signal.aborted) return
+    historyItems.value = data.items
+    historyHasMore.value = data.has_more
+    historyOffset.value = offset
+  } catch {
+    if (!controller.signal.aborted) historyError.value = true
+  } finally {
+    if (historyRequest === controller) {
+      historyRequest = undefined
+      historyLoading.value = false
+    }
+  }
+}
+
+watch(historyOpen, (open) => {
+  if (open) {
+    historyItems.value = []
+    historyOffset.value = 0
+    historyHasMore.value = false
+    void loadHistory(0)
+  } else historyRequest?.abort()
+})
+
+function openSession(id: string) {
+  historyOpen.value = false
+  if (id !== threadId.value) void router.push({ name: 'diagnosis', query: { thread_id: id } })
+}
 
 function setThread(id: string | null) {
   threadId.value = id
@@ -173,6 +232,7 @@ function refresh() {
 onUnmounted(() => {
   streaming?.abort()
   restoring?.abort()
+  historyRequest?.abort()
 })
 defineExpose({ refresh })
 </script>
@@ -181,10 +241,35 @@ defineExpose({ refresh })
   <section class="page-stack">
     <div class="page-heading">
       <div><h1>排障工作台</h1><p>提交告警并查看取证过程和诊断报告。</p></div>
-      <NButton type="primary" :disabled="busy || loading" @click="newSession">
-        <template #icon><Plus :size="17" /></template>新建会话
-      </NButton>
+      <div class="diagnosis-actions">
+        <NButton :disabled="busy || loading" @click="historyOpen = true">
+          <template #icon><History :size="17" /></template>历史会话
+        </NButton>
+        <NButton type="primary" :disabled="busy || loading" @click="newSession">
+          <template #icon><Plus :size="17" /></template>新建会话
+        </NButton>
+      </div>
     </div>
+    <NModal v-model:show="historyOpen" preset="card" title="历史会话" :style="{ width: 'min(540px, calc(100vw - 32px))' }">
+      <div v-if="historyLoading" class="loading-state" role="status"><NSpin size="small" />正在加载历史会话…</div>
+      <NAlert v-else-if="historyError" type="error" role="alert">
+        无法加载历史会话。<NButton text type="primary" @click="loadHistory(historyOffset)">重试</NButton>
+      </NAlert>
+      <NEmpty v-else-if="!historyItems.length" description="暂无历史会话" />
+      <ul v-else class="history-list" aria-label="历史会话列表">
+        <li v-for="item in historyItems" :key="item.thread_id">
+          <NButton block quaternary :type="item.thread_id === threadId ? 'primary' : 'default'"
+            :aria-current="item.thread_id === threadId ? 'true' : undefined" @click="openSession(item.thread_id)">
+            <span class="history-title" :title="item.title">{{ item.title }}</span>
+            <time class="muted" :datetime="item.updated_at">{{ historyDate.format(new Date(item.updated_at)) }}</time>
+          </NButton>
+        </li>
+      </ul>
+      <div v-if="historyOffset || historyHasMore" class="diagnosis-actions history-pagination">
+        <NButton size="small" :disabled="historyLoading || !historyOffset" @click="loadHistory(historyOffset - historyPageSize)">上一页</NButton>
+        <NButton size="small" :disabled="historyLoading || !historyHasMore" @click="loadHistory(historyOffset + historyPageSize)">下一页</NButton>
+      </div>
+    </NModal>
     <NAlert v-if="notice" type="error" :show-icon="false" role="alert">{{ notice }}</NAlert>
     <div class="diagnosis-grid">
       <NCard class="conversation-card" aria-label="排障会话">
@@ -199,7 +284,7 @@ defineExpose({ refresh })
           <article v-for="(turn, index) in turns" :key="index" class="diagnosis-turn">
             <h2 class="diagnosis-message">{{ turn.message }}</h2>
             <NAlert v-if="turn.error" type="error" role="alert">{{ turn.error }}</NAlert>
-            <div v-if="turn.report" class="markdown-report" v-html="markdown.render(turn.report)"></div>
+            <div v-if="turn.report" class="markdown-report" v-html="renderReportMarkdown(turn.report)"></div>
           </article>
         </div>
         <form class="diagnosis-form" @submit.prevent="submit">

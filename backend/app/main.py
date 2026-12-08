@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import BaseModel, StringConstraints
@@ -99,6 +99,41 @@ async def owns_thread(db, thread_id: str, user_id: int) -> bool:
         (thread_id, user_id),
     )
     return await cursor.fetchone() is not None
+
+
+@app.get("/api/v1/sessions")
+async def sessions(
+    request: Request,
+    user: dict = Depends(current_user),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=50),
+):
+    async with await psycopg.AsyncConnection.connect(connect_timeout=3) as db:
+        cursor = await db.execute("""
+            SELECT o.thread_id, latest.updated_at
+            FROM oncallpal_diagnosis_owners o
+            JOIN LATERAL (
+                SELECT (c.checkpoint ->> 'ts')::timestamptz AS updated_at
+                FROM checkpoints c
+                WHERE c.thread_id = o.thread_id AND c.checkpoint_ns = ''
+                    AND (c.checkpoint -> 'channel_versions') ? 'turns'
+                ORDER BY c.checkpoint_id DESC
+                LIMIT 1
+            ) latest ON TRUE
+            WHERE o.user_id = %s
+            ORDER BY latest.updated_at DESC, o.thread_id DESC
+            LIMIT %s OFFSET %s
+        """, (user["id"], limit + 1, offset))
+        rows = await cursor.fetchall()
+
+    items = []
+    # shortcut: read saved state for one page, store summaries when history reads become slow.
+    for thread_id, updated_at in rows[:limit]:
+        state = await request.app.state.graph.aget_state({"configurable": {"thread_id": thread_id}})
+        turns = state.values["turns"]
+        title = " ".join(turns[0]["message"].split())
+        items.append({"thread_id": thread_id, "title": title[:80], "updated_at": updated_at})
+    return {"items": items, "has_more": len(rows) > limit}
 
 
 @app.get("/api/v1/sessions/{thread_id}")

@@ -28,11 +28,14 @@ class AuthTest(TestCase):
             "OPENAI_MODEL": "",
         }), TestClient(app) as admin:
             operator = TestClient(app)
+            # Both clients use the event loop that owns the app's checkpointer.
+            operator.portal = admin.portal
             self.addCleanup(operator.close)
             session_api = "/api/v1/sessions"
             chat_api = "/api/v1/chat/stream"
             accounts = "/api/v1/admin/users"
             self.assertEqual(operator.get(accounts).status_code, 401)
+            self.assertEqual(operator.get(session_api).status_code, 401)
             self.assertEqual(operator.post(chat_api, json={"message": "test"}).status_code, 401)
             self.assertEqual(self.login(admin, "administrator", "wrong").status_code, 401)
             result = self.login(admin, "administrator", "bootstrap-password")
@@ -58,6 +61,28 @@ class AuthTest(TestCase):
             self.assertIn("SESSION_NOT_FOUND", operator.post(
                 chat_api, json={"message": "test", "thread_id": thread}
             ).text)
+
+            self.assertEqual(operator.get(session_api).json(), {"items": [], "has_more": False})
+            new_result = admin.post(chat_api, json={"message": "second\n alert"})
+            events = [line[6:] for line in new_result.text.splitlines() if line.startswith("data: ")]
+            newest_thread = json.loads(events[-1])["thread_id"]
+            first_page = admin.get(session_api, params={"limit": 1}).json()
+            self.assertTrue(first_page["has_more"])
+            self.assertEqual(first_page["items"][0]["thread_id"], newest_thread)
+            self.assertEqual(first_page["items"][0]["title"], "second alert")
+            second_page = admin.get(session_api, params={"limit": 1, "offset": 1}).json()
+            self.assertFalse(second_page["has_more"])
+            self.assertEqual(second_page["items"][0]["thread_id"], thread)
+            follow_up = admin.post(chat_api, json={"message": "follow-up", "thread_id": thread})
+            self.assertIn("event: done", follow_up.text)
+            self.assertEqual(
+                [(item["thread_id"], item["title"]) for item in admin.get(session_api).json()["items"]],
+                [(thread, "test"), (newest_thread, "second alert")],
+            )
+            operator_result = operator.post(chat_api, json={"message": "operator alert"})
+            self.assertIn("event: done", operator_result.text)
+            self.assertEqual(len(admin.get(session_api).json()["items"]), 2)
+            self.assertEqual([item["title"] for item in operator.get(session_api).json()["items"]], ["operator alert"])
 
             self.assertEqual(admin.patch(f"{accounts}/{user_id}", json={"role": "admin", "enabled": True}).status_code, 200)
             self.assertEqual(operator.get(accounts).status_code, 200)
