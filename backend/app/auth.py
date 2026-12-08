@@ -3,24 +3,18 @@ import os
 import secrets
 from typing import Annotated, Literal
 
-import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from psycopg.errors import UniqueViolation
-from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from app.db import connect
+
 router = APIRouter(prefix="/api/v1/auth")
-users_router = APIRouter(prefix="/api/v1/admin/users")
 COOKIE = "oncallpal_session"
 SESSION_AGE = 8 * 60 * 60
 Role = Literal["admin", "operator"]
 Username = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
-UserFields = "id, username, role, enabled"
-
-
-async def connect():
-    return await psycopg.AsyncConnection.connect(connect_timeout=3, row_factory=dict_row)
+USER_FIELDS = "id, username, role, enabled"
 
 
 def password_digest(password: str, salt: bytes) -> bytes:
@@ -140,16 +134,6 @@ class LoginInput(BaseModel):
     password: str = Field(min_length=1, max_length=512)
 
 
-class CreateUser(LoginInput):
-    password: str = Field(min_length=8, max_length=512)
-    role: Role = "operator"
-
-
-class UpdateUser(BaseModel):
-    role: Role
-    enabled: bool
-
-
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=512)
     new_password: str = Field(min_length=8, max_length=512)
@@ -171,10 +155,7 @@ async def current_user(request: Request) -> dict:
     raise HTTPException(401, "请先登录")
 
 
-async def require_admin(user: dict = Depends(current_user)) -> dict:
-    if user["role"] != "admin":
-        raise HTTPException(403, "仅管理员可以管理用户")
-    return user
+CurrentUser = Annotated[dict, Depends(current_user)]
 
 
 @router.post("/login")
@@ -182,7 +163,7 @@ async def login(payload: LoginInput, request: Request, response: Response):
     """验证账号密码并签发登录 Cookie，返回当前账号信息。"""
     async with await connect() as db:
         cursor = await db.execute(
-            f"SELECT {UserFields}, password_hash FROM oncallpal_users WHERE username = %s",
+            f"SELECT {USER_FIELDS}, password_hash FROM oncallpal_users WHERE username = %s",
             (payload.username,),
         )
         user = await cursor.fetchone()
@@ -216,13 +197,13 @@ async def login(payload: LoginInput, request: Request, response: Response):
 
 
 @router.get("/me")
-async def me(user: dict = Depends(current_user)):
+async def me(user: CurrentUser):
     """返回当前登录账号的资料和角色。"""
     return user
 
 
 @router.post("/password", status_code=204)
-async def change_password(request: Request, user: dict = Depends(current_user)):
+async def change_password(request: Request, user: CurrentUser):
     """修改当前账号的密码，保留当前登录并撤销其他登录会话。
 
     请求体为 JSON，包含 `current_password`、`new_password` 和 `confirm_password`。
@@ -273,60 +254,3 @@ async def logout(request: Request, response: Response):
         async with await connect() as db:
             await db.execute("DELETE FROM oncallpal_login_sessions WHERE token_hash = %s", (token_digest(token),))
     response.delete_cookie(COOKIE, path="/api")
-
-
-@users_router.get("", dependencies=[Depends(require_admin)])
-async def list_users():
-    """列出工作台账号及其角色和启用状态。仅管理员可访问。"""
-    async with await connect() as db:
-        cursor = await db.execute(f"SELECT {UserFields} FROM oncallpal_users ORDER BY id")
-        return await cursor.fetchall()
-
-
-async def lock_user_management(db, admin_id: int):
-    """Serialize account changes and recheck the acting administrator's permissions."""
-    await db.execute("LOCK TABLE oncallpal_users IN SHARE ROW EXCLUSIVE MODE")
-    cursor = await db.execute(
-        "SELECT id FROM oncallpal_users WHERE id = %s AND role = 'admin' AND enabled",
-        (admin_id,),
-    )
-    if not await cursor.fetchone():
-        raise HTTPException(403, "管理员权限已变更")
-
-
-@users_router.post("", status_code=201)
-async def create_user(payload: CreateUser, admin: dict = Depends(require_admin)):
-    """创建工作台账号并分配角色。仅管理员可访问。"""
-    password_hash = await hash_password(payload.password)
-    try:
-        async with await connect() as db:
-            await lock_user_management(db, admin["id"])
-            cursor = await db.execute(
-                f"""INSERT INTO oncallpal_users (username, password_hash, role)
-                    VALUES (%s, %s, %s) RETURNING {UserFields}""",
-                (payload.username, password_hash, payload.role),
-            )
-            return await cursor.fetchone()
-    except UniqueViolation as exc:
-        raise HTTPException(409, "账号已存在") from exc
-
-
-@users_router.patch("/{user_id}")
-async def update_user(user_id: int, payload: UpdateUser, admin: dict = Depends(require_admin)):
-    """更新其他账号的角色和启用状态。停用账号时撤销其登录会话。"""
-    if user_id == admin["id"]:
-        raise HTTPException(409, "不能变更自己的角色或状态")
-
-    async with await connect() as db:
-        await lock_user_management(db, admin["id"])
-        cursor = await db.execute(
-            f"""UPDATE oncallpal_users SET role = %s, enabled = %s WHERE id = %s
-                RETURNING {UserFields}""",
-            (payload.role, payload.enabled, user_id),
-        )
-        user = await cursor.fetchone()
-        if not user:
-            raise HTTPException(404, "用户不存在")
-        if not payload.enabled:
-            await db.execute("DELETE FROM oncallpal_login_sessions WHERE user_id = %s", (user_id,))
-        return user
