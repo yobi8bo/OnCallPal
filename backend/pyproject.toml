@@ -3,12 +3,15 @@ name = "oncallpal-backend"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.13,<2",
     "fastapi>=0.135,<1",
     "fastmcp>=2.12,<3",
     "langchain-openai>=1.8.7,<2",
     "langgraph>=1,<2",
     "langgraph-checkpoint-postgres>=3,<4",
     "psycopg[binary]>=3.2,<4",
+    "sqlalchemy[asyncio]>=2,<3",
+    "sqlmodel>=0.0.45,<0.1",
     "uvicorn>=0.34,<1",
 ]
 

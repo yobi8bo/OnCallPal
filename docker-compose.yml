@@ -1,3 +1,10 @@
+x-backend-runtime: &backend-runtime
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  working_dir: /app
+  volumes:
+    - ./backend:/app
+    - /app/.venv
+
 services:
   frontend:
     image: node:22-alpine
@@ -13,18 +20,23 @@ services:
     depends_on:
       - backend
 
-  backend:
-    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-    working_dir: /app
-    volumes:
-      - ./backend:/app
-      - /app/.venv
-    command: uv run uvicorn app.main:app --host 0.0.0.0
-    environment:
+  migrate:
+    <<: *backend-runtime
+    command: uv run --locked alembic upgrade head
+    environment: &backend-database
       PGHOST: postgres
       PGDATABASE: oncallpal
       PGUSER: oncallpal
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *backend-runtime
+    command: uv run uvicorn app.main:app --host 0.0.0.0
+    environment:
+      <<: *backend-database
       MCP_URL: http://k8s-mcp:8000/mcp
       ONCALLPAL_USERNAME: ${ONCALLPAL_USERNAME:-}
       ONCALLPAL_PASSWORD: ${ONCALLPAL_PASSWORD:-}
@@ -32,8 +44,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       k8s-mcp:
         condition: service_started
 

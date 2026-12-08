@@ -1,32 +1,111 @@
 import json
 import os
+from pathlib import Path
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
 from psycopg import sql
+from sqlalchemy import create_engine
 
 from app.auth import COOKIE
 from app.main import app
+from app.models import Account
+
+ALEMBIC_CONFIG = Path(__file__).resolve().parents[1] / "alembic.ini"
 
 
 @skipUnless(os.getenv("ONCALLPAL_TEST_POSTGRES") == "1", "requires a disposable PostgreSQL instance")
 class AuthTest(TestCase):
-    def test_users_permissions_and_session_ownership(self):
+    def create_test_schema(self):
         schema = f"test_auth_{uuid4().hex}"
         with psycopg.connect() as root_db:
             root_db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             root_db.commit()
             self.addCleanup(self.drop_test_schema, schema)
+        return schema
 
-        with patch.dict(os.environ, {
+    def configure_database(self, **settings):
+        schema = self.create_test_schema()
+        self.enterContext(patch.dict(os.environ, {
             "PGOPTIONS": f"-c search_path={schema}",
-            "ONCALLPAL_USERNAME": "administrator",
-            "ONCALLPAL_PASSWORD": "bootstrap-password",
+            "ONCALLPAL_USERNAME": "",
             "OPENAI_MODEL": "",
-        }), TestClient(app) as admin:
+            **settings,
+        }))
+
+    def test_migration_adds_comments_once_and_startup_does_not_rewrite_them(self):
+        def read_comments():
+            with psycopg.connect() as db:
+                rows = db.execute("""
+                    SELECT c.relname, a.attname, d.description, d.xmin::text
+                    FROM pg_description d JOIN pg_class c ON c.oid = d.objoid
+                    LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
+                    WHERE d.classoid = 'pg_class'::regclass AND c.relkind = 'r'
+                        AND c.relnamespace = current_schema()::regnamespace
+                """)
+                return {(table, column): (comment, revision) for table, column, comment, revision in rows}
+
+        self.configure_database()
+        config = Config(str(ALEMBIC_CONFIG))
+        command.upgrade(config, "head")
+        command.check(config)
+        initial = read_comments()
+        self.assertEqual(len(initial), 40)
+        with psycopg.connect() as db:
+            db.execute("COMMENT ON TABLE oncallpal_users IS 'custom account table note'")
+            db.execute("COMMENT ON COLUMN oncallpal_users.username IS 'custom username note'")
+            db.execute("COMMENT ON COLUMN checkpoints.checkpoint IS NULL")
+        edited = read_comments()
+        self.assertEqual(len(edited), 39)
+        command.upgrade(config, "head")
+        with TestClient(app):
+            self.assertEqual(read_comments(), edited)
+
+    def test_migration_adopts_existing_tables_and_data(self):
+        self.configure_database(ONCALLPAL_USERNAME="administrator", ONCALLPAL_PASSWORD="bootstrap-password")
+        # Before Alembic, application tables were created directly from SQLModel metadata.
+        legacy_engine = create_engine("postgresql+psycopg://")
+        try:
+            Account.metadata.create_all(legacy_engine)
+        finally:
+            legacy_engine.dispose()
+        with TestClient(app) as legacy:
+            self.assertEqual(self.login(legacy, "administrator", "bootstrap-password").status_code, 200)
+            token = legacy.cookies.get(COOKIE)
+            response = legacy.post("/api/v1/chat/stream", json={"message": "legacy alert"})
+            self.assertIn("event: done", response.text)
+        with psycopg.connect() as db:
+            db.execute("COMMENT ON TABLE oncallpal_users IS 'legacy account note'")
+
+        command.upgrade(Config(str(ALEMBIC_CONFIG)), "head")
+        with TestClient(app) as upgraded:
+            upgraded.cookies.set(COOKIE, token)
+            self.assertEqual(upgraded.get("/api/v1/auth/me").json()["username"], "administrator")
+            self.assertEqual(upgraded.get("/api/v1/sessions").json()["items"][0]["title"], "legacy alert")
+        with psycopg.connect() as db:
+            self.assertEqual(db.execute("SELECT version_num FROM alembic_version").fetchone()[0], "0002_schema_comments")
+            self.assertEqual(db.execute("SELECT obj_description('oncallpal_users'::regclass)").fetchone()[0], "legacy account note")
+
+    def test_migration_rejects_an_incompatible_existing_table(self):
+        self.configure_database()
+        with psycopg.connect() as db:
+            db.execute("CREATE TABLE oncallpal_users (id text PRIMARY KEY)")
+            db.execute("INSERT INTO oncallpal_users VALUES ('legacy row')")
+        with self.assertRaisesRegex(RuntimeError, r"incompatible at oncallpal_users\.id"):
+            command.upgrade(Config(str(ALEMBIC_CONFIG)), "head")
+        with psycopg.connect() as db:
+            self.assertEqual(db.execute("SELECT id FROM oncallpal_users").fetchone()[0], "legacy row")
+            self.assertIsNone(db.execute("SELECT to_regclass('alembic_version')").fetchone()[0])
+
+    def test_users_permissions_and_session_ownership(self):
+        self.configure_database(ONCALLPAL_USERNAME="administrator", ONCALLPAL_PASSWORD="bootstrap-password")
+        command.upgrade(Config(str(ALEMBIC_CONFIG)), "head")
+        with TestClient(app) as admin:
             operator = TestClient(app)
             # Both clients use the event loop that owns the app's checkpointer.
             operator.portal = admin.portal
@@ -49,12 +128,14 @@ class AuthTest(TestCase):
             self.assertEqual(result.status_code, 200)
             self.assertIn("HttpOnly", result.headers["set-cookie"])
 
-            result = admin.post(accounts, json={
+            new_user = {
                 "username": "operator", "password": "operator-password", "role": "operator",
-            })
+            }
+            result = admin.post(accounts, json=new_user)
             self.assertEqual(result.status_code, 201)
             self.assertNotIn("password_hash", result.json())
             user_id = result.json()["id"]
+            self.assertEqual(admin.post(accounts, json=new_user).status_code, 409)
             self.assertEqual(len(admin.get(accounts).json()), 2)
             self.assertEqual(self.login(operator, "operator", "operator-password").status_code, 200)
             self.assertEqual(operator.get(accounts).status_code, 403)

@@ -26,6 +26,17 @@ curl --fail-with-body http://127.0.0.1:5173/api/health
 
 Adminer 默认在本机的 `http://127.0.0.1:8080` 提供数据库管理页面，可在 `.env` 中调整 `ADMINER_PORT`。登录时选择 PostgreSQL，服务器填 `postgres`，数据库和用户名均填 `oncallpal`，密码使用 `.env` 中的 `POSTGRES_PASSWORD`。
 
+Compose 会在 PostgreSQL 就绪后运行 `migrate`，迁移成功后才启动后端。首次接入已有库时，Alembic 会核对原有应用表并登记版本。空库会从第一版迁移开始建表。LangGraph 检查点仍使用自身的迁移机制。
+
+单独执行或检查应用迁移时，在仓库根目录运行：
+
+```bash
+docker compose run --rm migrate
+docker compose run --rm migrate uv run --locked alembic current
+```
+
+直接启动后端时，先在 `backend/` 目录使用同一套 `PG*` 连接变量运行 `uv run alembic upgrade head`。
+
 前端使用 Vue Router 的 History 模式。单独部署 `frontend/dist` 时，将前端路由回退到 `index.html`，并将 `/api/` 继续代理到后端。
 
 - [V1.0 开发需求与首批数据源](docs/2.ops-copilot-v1-requirements.md)

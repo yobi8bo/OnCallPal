@@ -6,9 +6,13 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
+from sqlalchemy import text
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.auth import CurrentUser
-from app.db import connect
+from app.db import Session
+from app.models import DiagnosisOwner
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
@@ -26,12 +30,9 @@ async def chat(payload: ChatInput, request: Request, user: CurrentUser) -> Async
     run_id = str(uuid4())
     config = {"configurable": {"thread_id": thread_id}}
     try:
-        async with await connect() as db:
+        async with Session() as db:
             if payload.thread_id is None:
-                await db.execute(
-                    "INSERT INTO oncallpal_diagnosis_owners (thread_id, user_id) VALUES (%s, %s)",
-                    (thread_id, user["id"]),
-                )
+                db.add(DiagnosisOwner(thread_id=thread_id, user_id=user["id"]))
                 await db.commit()
             elif not await owns_thread(db, thread_id, user["id"]):
                 yield ServerSentEvent(
@@ -39,11 +40,11 @@ async def chat(payload: ChatInput, request: Request, user: CurrentUser) -> Async
                 )
                 return
             # Hold a transaction lock through the stream so turns cannot overwrite each other.
-            cursor = await db.execute(
-                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS acquired", (thread_id,)
+            acquired = await db.scalar(
+                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:thread_id, 0))"),
+                {"thread_id": thread_id},
             )
-            lock = await cursor.fetchone()
-            if not lock["acquired"]:
+            if not acquired:
                 yield ServerSentEvent(
                     event="error",
                     data={"code": "SESSION_BUSY", "message": "此会话正在排查，请稍后重试。"},
@@ -61,12 +62,11 @@ async def chat(payload: ChatInput, request: Request, user: CurrentUser) -> Async
         )
 
 
-async def owns_thread(db, thread_id: str, user_id: int) -> bool:
-    cursor = await db.execute(
-        "SELECT 1 FROM oncallpal_diagnosis_owners WHERE thread_id = %s AND user_id = %s",
-        (thread_id, user_id),
+async def owns_thread(db: AsyncSession, thread_id: str, user_id: int) -> bool:
+    owner = await db.exec(
+        select(DiagnosisOwner.thread_id).where(DiagnosisOwner.thread_id == thread_id, DiagnosisOwner.user_id == user_id)
     )
-    return await cursor.fetchone() is not None
+    return owner.one_or_none() is not None
 
 
 @router.get("/sessions")
@@ -77,9 +77,9 @@ async def sessions(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ):
     """分页列出当前账号已保存的排障会话，按最近更新时间倒序排列。"""
-    async with await connect() as db:
+    async with Session() as db:
         # Require a saved turn so threads interrupted during setup do not appear in history.
-        cursor = await db.execute("""
+        result = await db.exec(text("""
             SELECT o.thread_id, latest.updated_at
             FROM oncallpal_diagnosis_owners o
             JOIN LATERAL (
@@ -90,11 +90,11 @@ async def sessions(
                 ORDER BY c.checkpoint_id DESC
                 LIMIT 1
             ) latest ON TRUE
-            WHERE o.user_id = %s
+            WHERE o.user_id = :user_id
             ORDER BY latest.updated_at DESC, o.thread_id DESC
-            LIMIT %s OFFSET %s
-        """, (user["id"], limit + 1, offset))
-        rows = await cursor.fetchall()
+            LIMIT :limit OFFSET :offset
+        """), params={"user_id": user["id"], "limit": limit + 1, "offset": offset})
+        rows = result.mappings().all()
 
     items = []
     # shortcut: read saved state for one page, store summaries when history reads become slow.
@@ -110,7 +110,7 @@ async def sessions(
 @router.get("/sessions/{thread_id}")
 async def session(thread_id: UUID, request: Request, user: CurrentUser):
     """恢复当前账号的指定排障会话，返回已保存的对话、报告和工具记录。"""
-    async with await connect() as db:
+    async with Session() as db:
         if not await owns_thread(db, str(thread_id), user["id"]):
             raise HTTPException(404, "未找到会话")
     state = await request.app.state.graph.aget_state({"configurable": {"thread_id": str(thread_id)}})
