@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Keep the PostgreSQL checkpointer open for the lifetime of the app."""
     async with AsyncPostgresSaver.from_conn_string("connect_timeout=3") as saver:
         await saver.setup()
         await setup_auth()
@@ -37,6 +38,7 @@ class ChatInput(BaseModel):
 
 @app.get("/api/health")
 async def health():
+    """检查 PostgreSQL 和 MCP 样例工具是否可用，两者之一失败时返回 HTTP 503。"""
     try:
         async with await psycopg.AsyncConnection.connect(connect_timeout=3) as db:
             await db.execute("SELECT 1")
@@ -55,6 +57,7 @@ async def health():
 
 @app.post("/api/v1/chat/stream", response_class=EventSourceResponse)
 async def chat(payload: ChatInput, request: Request, user: dict = Depends(current_user)) -> AsyncIterator[ServerSentEvent]:
+    """开始或继续当前账号的排障会话，通过 SSE 返回工具状态、诊断文本和结果。"""
     thread_id = str(payload.thread_id or uuid4())
     run_id = str(uuid4())
     config = {"configurable": {"thread_id": thread_id}}
@@ -71,6 +74,7 @@ async def chat(payload: ChatInput, request: Request, user: dict = Depends(curren
                     event="error", data={"code": "SESSION_NOT_FOUND", "message": "未找到会话。"}
                 )
                 return
+            # Hold a transaction lock through the stream so turns cannot overwrite each other.
             cursor = await db.execute(
                 "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", (thread_id,)
             )
@@ -108,7 +112,9 @@ async def sessions(
     offset: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=50),
 ):
+    """分页列出当前账号已保存的排障会话，按最近更新时间倒序排列。"""
     async with await psycopg.AsyncConnection.connect(connect_timeout=3) as db:
+        # Require a saved turn so threads interrupted during setup do not appear in history.
         cursor = await db.execute("""
             SELECT o.thread_id, latest.updated_at
             FROM oncallpal_diagnosis_owners o
@@ -138,6 +144,7 @@ async def sessions(
 
 @app.get("/api/v1/sessions/{thread_id}")
 async def session(thread_id: UUID, request: Request, user: dict = Depends(current_user)):
+    """恢复当前账号的指定排障会话，返回已保存的对话、报告和工具记录。"""
     async with await psycopg.AsyncConnection.connect(connect_timeout=3) as db:
         if not await owns_thread(db, str(thread_id), user["id"]):
             raise HTTPException(404, "未找到会话")

@@ -76,6 +76,7 @@ async def read_sample_event() -> dict[str, str]:
 
 
 async def read_pod_events(args: dict[str, str]) -> dict:
+    """Validate and bound Pod events before sending them to the model."""
     result = await call_mcp(POD_EVENTS_TOOL, args)
     if any(result.get(key) != value for key, value in args.items()):
         raise ValueError("MCP returned events for an unexpected Pod")
@@ -125,6 +126,7 @@ def configured_model() -> ChatOpenAI | None:
 
 
 async def diagnose(state: Diagnosis, *, model: ChatOpenAI | None) -> Diagnosis:
+    """Stream a diagnostic turn and return the state to save for follow-up questions."""
     write = get_stream_writer()
     evidence = state.get("evidence")
     turns = state.get("turns", [])
@@ -159,6 +161,7 @@ async def diagnose(state: Diagnosis, *, model: ChatOpenAI | None) -> Diagnosis:
                 },
             }
             context = f"{SYSTEM_PROMPT}\n{POD_PROMPT}\nPod 事件工具可查询的测试命名空间为 {namespace}。"
+        # Reuse evidence only when it matches the configured sample or cluster mode.
         if evidence and (
             (namespace and evidence.get("namespace") == namespace and evidence.get("status") == "ok")
             or (not namespace and "reason" in evidence)
@@ -185,6 +188,7 @@ async def diagnose(state: Diagnosis, *, model: ChatOpenAI | None) -> Diagnosis:
                 else:
                     call, = decision.tool_calls
                     args = call["args"]
+                    # Treat model output as untrusted at the MCP boundary.
                     expected_fields = {"namespace", "pod"} if namespace else set()
                     if (
                         call["name"] != tool["name"]

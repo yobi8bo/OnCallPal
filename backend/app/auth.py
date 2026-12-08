@@ -28,6 +28,7 @@ def password_digest(password: str, salt: bytes) -> bytes:
 
 
 async def hash_password(password: str) -> bytes:
+    # Run scrypt off the event loop and keep the salt with the digest.
     salt = secrets.token_bytes(16)
     return salt + await run_in_threadpool(password_digest, password, salt)
 
@@ -42,7 +43,9 @@ def token_digest(token: str) -> bytes:
 
 
 async def setup_auth():
+    """Initialize the account tables after the checkpoint store is ready."""
     async with await connect() as db:
+        # Serialize schema setup and first-admin creation across workers.
         await db.execute("SELECT pg_advisory_xact_lock(2061047127)")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS oncallpal_users (
@@ -124,6 +127,7 @@ async def setup_auth():
             (username, await hash_password(password)),
         )
         admin = await cursor.fetchone()
+        # Assign existing conversations when upgrading a database that predates accounts.
         await db.execute("""
             INSERT INTO oncallpal_diagnosis_owners (thread_id, user_id)
             SELECT DISTINCT thread_id, %s FROM checkpoints
@@ -175,16 +179,19 @@ async def require_admin(user: dict = Depends(current_user)) -> dict:
 
 @router.post("/login")
 async def login(payload: LoginInput, request: Request, response: Response):
+    """验证账号密码并签发登录 Cookie，返回当前账号信息。"""
     async with await connect() as db:
         cursor = await db.execute(
             f"SELECT {UserFields}, password_hash FROM oncallpal_users WHERE username = %s",
             (payload.username,),
         )
         user = await cursor.fetchone()
+        # Run the same expensive verification for unknown usernames.
         stored = bytes(user.pop("password_hash")) if user else bytes(80)
         matches = await password_matches(payload.password, stored)
         if not user or not user["enabled"] or not matches:
             raise HTTPException(401, "账号或密码错误，或账号已停用")
+        # Recheck the verified hash and block concurrent account updates until the session is saved.
         cursor = await db.execute(
             "SELECT id FROM oncallpal_users WHERE id = %s AND enabled AND password_hash = %s FOR SHARE",
             (user["id"], stored),
@@ -210,11 +217,18 @@ async def login(payload: LoginInput, request: Request, response: Response):
 
 @router.get("/me")
 async def me(user: dict = Depends(current_user)):
+    """返回当前登录账号的资料和角色。"""
     return user
 
 
 @router.post("/password", status_code=204)
 async def change_password(request: Request, user: dict = Depends(current_user)):
+    """修改当前账号的密码，保留当前登录并撤销其他登录会话。
+
+    请求体为 JSON，包含 `current_password`、`new_password` 和 `confirm_password`。
+    新密码须为 8 到 512 个字符，两次输入须一致。原密码错误时返回 HTTP 400。
+    """
+    # Return a fixed validation error so submitted passwords cannot appear in the response.
     try:
         payload = PasswordChange.model_validate_json(await request.body())
     except ValidationError:
@@ -233,6 +247,7 @@ async def change_password(request: Request, user: dict = Depends(current_user)):
         stored = bytes(row["password_hash"])
         if not await password_matches(payload.current_password, stored):
             raise HTTPException(400, "原密码错误。")
+        # Update only while the verified hash and login are still valid.
         cursor = await db.execute("""
             UPDATE oncallpal_users SET password_hash = %s
             WHERE id = %s AND enabled AND password_hash = %s
@@ -252,6 +267,7 @@ async def change_password(request: Request, user: dict = Depends(current_user)):
 
 @router.post("/logout", status_code=204)
 async def logout(request: Request, response: Response):
+    """撤销当前登录会话并清除登录 Cookie。"""
     token = request.cookies.get(COOKIE)
     if token:
         async with await connect() as db:
@@ -261,12 +277,14 @@ async def logout(request: Request, response: Response):
 
 @users_router.get("", dependencies=[Depends(require_admin)])
 async def list_users():
+    """列出工作台账号及其角色和启用状态。仅管理员可访问。"""
     async with await connect() as db:
         cursor = await db.execute(f"SELECT {UserFields} FROM oncallpal_users ORDER BY id")
         return await cursor.fetchall()
 
 
 async def lock_user_management(db, admin_id: int):
+    """Serialize account changes and recheck the acting administrator's permissions."""
     await db.execute("LOCK TABLE oncallpal_users IN SHARE ROW EXCLUSIVE MODE")
     cursor = await db.execute(
         "SELECT id FROM oncallpal_users WHERE id = %s AND role = 'admin' AND enabled",
@@ -278,6 +296,7 @@ async def lock_user_management(db, admin_id: int):
 
 @users_router.post("", status_code=201)
 async def create_user(payload: CreateUser, admin: dict = Depends(require_admin)):
+    """创建工作台账号并分配角色。仅管理员可访问。"""
     password_hash = await hash_password(payload.password)
     try:
         async with await connect() as db:
@@ -294,6 +313,7 @@ async def create_user(payload: CreateUser, admin: dict = Depends(require_admin))
 
 @users_router.patch("/{user_id}")
 async def update_user(user_id: int, payload: UpdateUser, admin: dict = Depends(require_admin)):
+    """更新其他账号的角色和启用状态。停用账号时撤销其登录会话。"""
     if user_id == admin["id"]:
         raise HTTPException(409, "不能变更自己的角色或状态")
 
